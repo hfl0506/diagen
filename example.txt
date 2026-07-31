@@ -2,5 +2,5 @@
 Start -> Receive order -> Payment approved?
 Payment approved? -yes-> Reserve stock -> Stock available?
 Payment approved? -no-> Ask for another card -> Payment approved?
-Stock available? -yes-> Pack order -> Send tracking -> Done
+Stock available? -yes-> Pack order -> Send tracking -.-> Done
 Stock available? -no-> Notify customer -> End

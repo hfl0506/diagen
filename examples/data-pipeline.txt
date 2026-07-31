@@ -1,0 +1,10 @@
+# A branching data pipeline.
+Start -> Receive data -.-> Schema valid?
+Schema valid? -no-> Quarantine -> Notify owner -> End
+Schema valid? -yes-> Transform -> Quality passed?
+Quality passed? -no-> Retry transform -> Transform
+Quality passed? -yes-> Load warehouse
+Load warehouse -.-> Refresh dashboard
+Load warehouse -.-> Train model
+Refresh dashboard -> Done
+Train model -> Done

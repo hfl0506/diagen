@@ -1,0 +1,8 @@
+# CI/CD flow with retry loops and asynchronous monitoring.
+Start -> Push code -.-> Tests passed?
+Tests passed? -no-> Notify developer -> Fix code -> Push code
+Tests passed? -yes-> Build image -> Deploy staging -.-> Smoke tests passed?
+Smoke tests passed? -no-> Roll back -> Notify developer
+Smoke tests passed? -yes-> Approved for production?
+Approved for production? -yes-> Deploy production -.-> Monitor -> Done
+Approved for production? -no-> End

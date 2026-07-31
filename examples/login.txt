@@ -1,0 +1,8 @@
+# Best viewed vertically.
+Start -> Enter credentials -> Credentials valid?
+Credentials valid? -yes-> MFA enabled?
+Credentials valid? -no-> Show error -> Enter credentials
+MFA enabled? -yes-> Send code -.-> Code valid?
+MFA enabled? -no-> Dashboard -> Done
+Code valid? -yes-> Dashboard
+Code valid? -no-> Send code

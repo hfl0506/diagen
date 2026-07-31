@@ -11,7 +11,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
-ARROW = re.compile(r"\s*-\s*(?:(?:\[([^\]]+)\]|([^-<>]+?))\s*-\s*)?>\s*")
+ARROW = re.compile(
+    r"\s*(?:(-\s*\.\s*->)|-\s*(?:(?:\[([^\]]+)\]|([^-<>]+?))\s*-\s*)?>)\s*"
+)
 
 
 def text_width(text):
@@ -20,6 +22,10 @@ def text_width(text):
 
 def node_width(text):
     return max(184, text_width(text) + 80)
+
+
+def node_height(text):
+    return 104 if text.endswith("?") else 68
 
 
 def parse(text):
@@ -37,9 +43,12 @@ def parse(text):
         for node in chain:
             if node not in nodes:
                 nodes.append(node)
-        labels = [(arrow.group(1) or arrow.group(2) or "").strip() for arrow in arrows]
-        for source, target, label in zip(chain, chain[1:], labels):
-            edge = (source, target, label)
+        labels = [(arrow.group(2) or arrow.group(3) or "").strip() for arrow in arrows]
+        dotted = [bool(arrow.group(1)) for arrow in arrows]
+        for source, target, label, is_dotted in zip(
+            chain, chain[1:], labels, dotted
+        ):
+            edge = (source, target, label, is_dotted)
             if edge not in edges:
                 edges.append(edge)
     if not nodes:
@@ -47,9 +56,12 @@ def parse(text):
     return nodes, edges
 
 
-def positions(nodes, edges):
+def positions(nodes, edges, direction="horizontal"):
+    if direction not in {"horizontal", "vertical"}:
+        raise ValueError(f"unknown direction: {direction}")
+
     outgoing, indegree = defaultdict(list), {node: 0 for node in nodes}
-    for source, target, _ in edges:
+    for source, target, _, _ in edges:
         outgoing[source].append(target)
         indegree[target] += 1
 
@@ -70,33 +82,54 @@ def positions(nodes, edges):
     for node in nodes:
         columns[depth[node]].append(node)
 
-    column_x, cursor = {}, 40
-    for column in sorted(columns):
-        column_width = max(node_width(node) for node in columns[column])
-        column_x[column] = cursor + column_width / 2
-        cursor += column_width + 66
-    width = max(900, cursor - 66 + 40)
-    has_loop = any(depth[target] <= depth[source] for source, target, _ in edges)
-    height = max(560, max(map(len, columns.values())) * 130 + 180) + 120 * has_loop
-    flow_height = height - 120 * has_loop
+    has_loop = any(depth[target] <= depth[source] for source, target, _, _ in edges)
     result = {}
-    for column, column_nodes in columns.items():
-        gap = flow_height / (len(column_nodes) + 1)
-        for row, node in enumerate(column_nodes, 1):
-            result[node] = (column_x[column], gap * row)
+
+    if direction == "horizontal":
+        column_x, cursor = {}, 40
+        for column in sorted(columns):
+            column_width = max(node_width(node) for node in columns[column])
+            column_x[column] = cursor + column_width / 2
+            cursor += column_width + 66
+        width = max(900, cursor - 66 + 40)
+        height = max(560, max(map(len, columns.values())) * 130 + 180) + 120 * has_loop
+        flow_height = height - 120 * has_loop
+        for column, column_nodes in columns.items():
+            gap = flow_height / (len(column_nodes) + 1)
+            for row, node in enumerate(column_nodes, 1):
+                result[node] = (column_x[column], gap * row)
+    else:
+        layer_widths = {
+            layer: sum(node_width(node) for node in layer_nodes)
+            + 66 * (len(layer_nodes) - 1)
+            for layer, layer_nodes in columns.items()
+        }
+        flow_width = max(900, max(layer_widths.values()) + 80)
+        width = flow_width + 120 * has_loop
+        layer_y, cursor = {}, 80
+        for layer in sorted(columns):
+            layer_height = max(node_height(node) for node in columns[layer])
+            layer_y[layer] = cursor + layer_height / 2
+            cursor += layer_height + 80
+        height = max(560, cursor)
+        for layer, layer_nodes in columns.items():
+            x = (flow_width - layer_widths[layer]) / 2
+            for node in layer_nodes:
+                result[node] = (x + node_width(node) / 2, layer_y[layer])
+                x += node_width(node) + 66
+
     return result, width, height
 
 
-def render(nodes, edges):
-    coords, width, height = positions(nodes, edges)
-    node_height = 68
-    palette = ("#8B5CF6", "#06B6D4", "#F97316", "#22C55E", "#EC4899")
+def render(nodes, edges, direction="horizontal"):
+    coords, width, height = positions(nodes, edges, direction)
+    palette = ("#8774D8", "#3AAFC8", "#E59A55", "#57B58B", "#D96C9E")
 
     paths = []
-    for source, target, label in edges:
+    for source, target, label, dotted in edges:
         x1, y1 = coords[source]
         x2, y2 = coords[target]
-        if x2 > x1:
+        if direction == "horizontal" and x2 > x1:
             start_x, start_y = x1 + node_width(source) / 2, y1
             end_x, end_y = x2 - node_width(target) / 2, y2
             bend = max(55, abs(end_x - start_x) * 0.45)
@@ -105,29 +138,49 @@ def render(nodes, edges):
                 f"{end_x - bend:.0f} {end_y:.0f}, {end_x:.0f} {end_y:.0f}"
             )
             label_x, label_y = (start_x + end_x) / 2, (start_y + end_y) / 2 - 13
-        else:
+        elif direction == "horizontal":
             start_x = x1
-            start_y = y1 + (52 if source.endswith("?") else node_height / 2)
+            start_y = y1 + node_height(source) / 2
             end_x = x2
-            end_y = y2 + (52 if target.endswith("?") else node_height / 2)
+            end_y = y2 + node_height(target) / 2
             loop_y = height - 48
             path = (
                 f"M {start_x:.0f} {start_y:.0f} C {start_x:.0f} {loop_y:.0f}, "
                 f"{end_x:.0f} {loop_y:.0f}, {end_x:.0f} {end_y:.0f}"
             )
             label_x, label_y = (start_x + end_x) / 2, loop_y - 9
+        elif y2 > y1:
+            start_x, start_y = x1, y1 + node_height(source) / 2
+            end_x, end_y = x2, y2 - node_height(target) / 2
+            bend = max(55, abs(end_y - start_y) * 0.45)
+            path = (
+                f"M {start_x:.0f} {start_y:.0f} C {start_x:.0f} {start_y + bend:.0f}, "
+                f"{end_x:.0f} {end_y - bend:.0f}, {end_x:.0f} {end_y:.0f}"
+            )
+            label_x, label_y = (start_x + end_x) / 2 + 32, (start_y + end_y) / 2
+        else:
+            start_x, start_y = x1 + node_width(source) / 2, y1
+            end_x, end_y = x2 + node_width(target) / 2, y2
+            loop_x = width - 48
+            path = (
+                f"M {start_x:.0f} {start_y:.0f} C {loop_x:.0f} {start_y:.0f}, "
+                f"{loop_x:.0f} {end_y:.0f}, {end_x:.0f} {end_y:.0f}"
+            )
+            label_x, label_y = start_x + 30, start_y - 16
+        dash = ' stroke-dasharray="2 9"' if dotted else ""
         paths.append(
             f'<path d="{path}" '
-            'fill="none" stroke="#94A3B8" stroke-width="2.5" '
-            'stroke-linecap="round" marker-end="url(#arrow)"/>'
+            'fill="none" stroke="#72819A" stroke-width="2.5" '
+            f'stroke-linecap="round"{dash} '
+            'marker-end="url(#arrow)"/>'
         )
         if label:
             safe_label = html.escape(label)
             label_width = max(38, text_width(label) + 18)
             paths.append(
                 f'<rect x="{label_x - label_width / 2:.0f}" y="{label_y - 13:.0f}" '
-                f'width="{label_width}" height="25" rx="12" fill="#1E293B" stroke="#475569"/>'
-                f'<text x="{label_x:.0f}" y="{label_y:.0f}" fill="#CBD5E1" font-size="12" '
+                f'width="{label_width}" height="25" rx="12" fill="#E9EEF7" stroke="#D3DBE8"/>'
+                f'<text x="{label_x:.0f}" y="{label_y:.0f}" fill="#43516A" font-size="12" '
                 f'text-anchor="middle" dominant-baseline="middle">{safe_label}</text>'
             )
 
@@ -137,35 +190,36 @@ def render(nodes, edges):
         colour = palette[index % len(palette)]
         label = html.escape(node)
         card_width = node_width(node)
+        card_height = node_height(node)
         if node.endswith("?"):
             shape = (
-                f'<path d="M {x:.0f} {y - 52:.0f} L {x + card_width / 2:.0f} {y:.0f} '
-                f'L {x:.0f} {y + 52:.0f} L {x - card_width / 2:.0f} {y:.0f} Z" '
-                f'fill="#111827" stroke="{colour}" stroke-width="1.5"/>'
+                f'<path d="M {x:.0f} {y - card_height / 2:.0f} L {x + card_width / 2:.0f} {y:.0f} '
+                f'L {x:.0f} {y + card_height / 2:.0f} L {x - card_width / 2:.0f} {y:.0f} Z" '
+                f'fill="#FFFFFF" stroke="{colour}" stroke-width="1.5"/>'
             )
             text = (
-                f'<text x="{x:.0f}" y="{y + 1:.0f}" fill="#F8FAFC" font-size="14" '
+                f'<text x="{x:.0f}" y="{y + 1:.0f}" fill="#27344D" font-size="14" '
                 f'font-weight="600" text-anchor="middle" dominant-baseline="middle">{label}</text>'
             )
         elif node.casefold() in {"start", "end", "done", "stop"}:
             shape = (
-                f'<rect x="{x - card_width / 2:.0f}" y="{y - node_height / 2:.0f}" '
-                f'width="{card_width}" height="{node_height}" rx="34" '
-                f'fill="#111827" stroke="{colour}" stroke-width="1.5"/>'
+                f'<rect x="{x - card_width / 2:.0f}" y="{y - card_height / 2:.0f}" '
+                f'width="{card_width}" height="{card_height}" rx="{card_height / 2:.0f}" '
+                f'fill="#FFFFFF" stroke="{colour}" stroke-width="1.5"/>'
             )
             text = (
-                f'<text x="{x:.0f}" y="{y + 1:.0f}" fill="#F8FAFC" font-size="15" '
+                f'<text x="{x:.0f}" y="{y + 1:.0f}" fill="#27344D" font-size="15" '
                 f'font-weight="600" text-anchor="middle" dominant-baseline="middle">{label}</text>'
             )
         else:
             shape = (
-                f'<rect x="{x - card_width / 2:.0f}" y="{y - node_height / 2:.0f}" '
-                f'width="{card_width}" height="{node_height}" rx="18" '
-                f'fill="#111827" stroke="{colour}" stroke-width="1.5"/>'
+                f'<rect x="{x - card_width / 2:.0f}" y="{y - card_height / 2:.0f}" '
+                f'width="{card_width}" height="{card_height}" rx="18" '
+                f'fill="#FFFFFF" stroke="{colour}" stroke-width="1.5"/>'
             )
             text = (
                 f'<circle cx="{x - card_width / 2 + 26:.0f}" cy="{y:.0f}" r="5" fill="{colour}"/>'
-                f'<text x="{x - card_width / 2 + 43:.0f}" y="{y + 1:.0f}" fill="#F8FAFC" '
+                f'<text x="{x - card_width / 2 + 43:.0f}" y="{y + 1:.0f}" fill="#27344D" '
                 f'font-size="15" font-weight="600" dominant-baseline="middle">{label}</text>'
             )
         cards.append(f'<g filter="url(#shadow)">{shape}{text}</g>')
@@ -173,21 +227,21 @@ def render(nodes, edges):
     return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0F172A"/><stop offset="1" stop-color="#020617"/>
+      <stop offset="0" stop-color="#F7F9FD"/><stop offset="1" stop-color="#E9EEF7"/>
     </linearGradient>
     <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
-      <circle cx="1" cy="1" r="1" fill="#334155" opacity=".45"/>
+      <circle cx="1" cy="1" r="1" fill="#BAC6DA" opacity=".28"/>
     </pattern>
     <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity=".35"/>
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#64748B" flood-opacity=".16"/>
     </filter>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#94A3B8"/>
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#72819A"/>
     </marker>
   </defs>
   <rect width="100%" height="100%" rx="24" fill="url(#bg)"/>
   <rect width="100%" height="100%" rx="24" fill="url(#grid)"/>
-  <text x="38" y="48" fill="#64748B" font-family="ui-monospace, monospace" font-size="13" letter-spacing="3">DIAGEN</text>
+  <text x="38" y="48" fill="#7A879C" font-family="ui-monospace, monospace" font-size="13" letter-spacing="3">DIAGEN</text>
   <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
     {''.join(paths)}
     {''.join(cards)}
@@ -206,7 +260,7 @@ def read_source(arguments):
 
 def preview(svg, port):
     page = b"""<!doctype html><meta charset="utf-8"><title>diagen preview</title>
-<style>html,body{height:100%;margin:0;background:#020617}body{display:grid;place-items:center}img{max-width:96vw;max-height:96vh}</style>
+<style>html,body{min-height:100%;margin:0;background:#EEF2F8}body{display:grid;place-items:start center;padding:2vh 2vw;box-sizing:border-box}img{max-width:96vw;height:auto}</style>
 <img src="/diagram.svg" alt="Generated diagram">"""
     svg_bytes = svg.encode()
 
@@ -243,10 +297,17 @@ def main():
     parser.add_argument("-o", "--output", default="diagram.svg")
     parser.add_argument("--no-preview", action="store_true")
     parser.add_argument("--port", type=int, default=0, help="preview port (default: automatic)")
+    parser.add_argument(
+        "--direction",
+        choices=("horizontal", "vertical"),
+        default="horizontal",
+        help="flow direction (default: horizontal)",
+    )
     args = parser.parse_args()
 
     try:
-        svg = render(*parse(read_source(args.input)))
+        nodes, edges = parse(read_source(args.input))
+        svg = render(nodes, edges, args.direction)
         Path(args.output).write_text(svg)
     except (OSError, ValueError) as error:
         parser.error(str(error))

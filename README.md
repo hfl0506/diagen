@@ -8,9 +8,10 @@ with a local preview URL.
 ## What you get
 
 - Input from an inline string, text file, or stdin
-- Chains, branches, labelled edges, decisions, and loops
+- Chains, branches, labelled or dotted edges, decisions, and loops
 - Rounded start/end nodes and automatically sized node labels
 - CJK-aware text sizing
+- Horizontal and vertical layouts
 - A standalone SVG and localhost preview
 - Python standard library only
 
@@ -44,6 +45,28 @@ Generate without starting a preview server:
 ./diagen example.txt --no-preview -o my-flow.svg
 ```
 
+Generate a vertical diagram:
+
+```sh
+./diagen example.txt --direction vertical
+```
+
+## Examples
+
+```sh
+# Order processing
+./diagen example.txt
+
+# Login and MFA
+./diagen examples/login.txt --direction vertical
+
+# CI/CD deployment
+./diagen examples/deployment.txt --direction vertical
+
+# Data pipeline
+./diagen examples/data-pipeline.txt
+```
+
 ## Syntax
 
 ```text
@@ -57,6 +80,9 @@ Payment approved? -no-> Ask for another card
 # Brackets allow longer edge labels
 Ask for another card -[try again]-> Payment approved?
 
+# Dotted arrows
+Send tracking -.-> Done
+
 # Reusing a node creates joins or loops
 Reserve stock -> Done
 ```
@@ -66,6 +92,7 @@ Reserve stock -> Done
 | `A -> B -> C` | A chain of nodes |
 | `A -yes-> B` | An edge labelled `yes` |
 | `A -[try again]-> B` | A longer edge label |
+| `A -.-> B` | A dotted arrow |
 | `Ready?` | A decision diamond |
 | `Start`, `End`, `Done`, `Stop` | A rounded pill |
 
@@ -77,6 +104,7 @@ Blank lines and lines beginning with `#` are ignored.
 -o, --output FILE   SVG output path (default: diagram.svg)
 --no-preview        Generate without serving a preview
 --port PORT         Preview port (default: automatic)
+--direction MODE    horizontal or vertical (default: horizontal)
 ```
 
 ## Test
