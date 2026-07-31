@@ -22,9 +22,12 @@ export PATH="$HOME/.local/bin:$PATH"
 
 - Input from an inline string, text file, or stdin
 - Chains, branches, labelled or dotted edges, decisions, and loops
-- Rounded start/end nodes and automatically sized node labels
+- Rounded orthogonal connectors with separate back-loop lanes
+- Rounded start/end nodes and multiline node labels
 - CJK-aware text sizing
 - Horizontal and vertical layouts
+- Groups and swimlanes
+- Live file reload with `--watch`
 - A standalone SVG and localhost preview
 - Python standard library only
 
@@ -64,6 +67,12 @@ Generate a vertical diagram:
 ./diagen example.txt --direction vertical
 ```
 
+Reload the preview whenever a file changes:
+
+```sh
+./diagen example.txt --watch
+```
+
 ## Examples
 
 ### Login and MFA
@@ -90,6 +99,14 @@ Generate a vertical diagram:
 
 ![Horizontal data pipeline flowchart](examples/data-pipeline.svg)
 
+### Swimlanes
+
+```sh
+./diagen examples/swimlanes.txt --no-preview -o examples/swimlanes.svg
+```
+
+![Grouped workflow with swimlanes](examples/swimlanes.svg)
+
 ## Syntax
 
 ```text
@@ -106,6 +123,9 @@ Ask for another card -[try again]-> Payment approved?
 # Dotted arrows
 Send tracking -.-> Done
 
+# Prefix nodes with Group:: to create swimlanes
+Client::Browser -> Service::API -> Data::Database
+
 # Reusing a node creates joins or loops
 Reserve stock -> Done
 ```
@@ -116,6 +136,7 @@ Reserve stock -> Done
 | `A -yes-> B` | An edge labelled `yes` |
 | `A -[try again]-> B` | A longer edge label |
 | `A -.-> B` | A dotted arrow |
+| `Group::A -> Group::B` | Nodes inside a named swimlane |
 | `Ready?` | A decision diamond |
 | `Start`, `End`, `Done`, `Stop` | A rounded pill |
 
@@ -126,6 +147,7 @@ Blank lines and lines beginning with `#` are ignored.
 ```text
 -o, --output FILE   SVG output path (default: diagram.svg)
 --no-preview        Generate without serving a preview
+--watch             Reload a file when it changes
 --port PORT         Preview port (default: automatic)
 --direction MODE    horizontal or vertical (default: horizontal)
 ```
@@ -135,6 +157,8 @@ Blank lines and lines beginning with `#` are ignored.
 ```sh
 python3 -m unittest -v
 ```
+
+The completed implementation checklist is in [TODO.md](TODO.md).
 
 ## License
 

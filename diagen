@@ -20,12 +20,115 @@ def text_width(text):
     return sum(16 if unicodedata.east_asian_width(char) in "WF" else 8 for char in text)
 
 
+def label_lines(text, limit=200):
+    lines, line = [], ""
+    for word in text.split():
+        candidate = f"{line} {word}".strip()
+        if text_width(candidate) <= limit:
+            line = candidate
+            continue
+        if line:
+            lines.append(line)
+            line = ""
+        for char in word:
+            if line and text_width(line + char) > limit:
+                lines.append(line)
+                line = char
+            else:
+                line += char
+    if line or not lines:
+        lines.append(line)
+    return lines
+
+
+def node_parts(node):
+    group, separator, label = node.partition("::")
+    if separator and group.strip() and label.strip():
+        return group.strip(), label.strip()
+    return "", node
+
+
 def node_width(text):
-    return max(184, text_width(text) + 80)
+    return max(184, max(map(text_width, label_lines(node_parts(text)[1]))) + 80)
 
 
 def node_height(text):
-    return 104 if text.endswith("?") else 68
+    label = node_parts(text)[1]
+    return (104 if label.endswith("?") else 68) + 22 * (len(label_lines(label)) - 1)
+
+
+def node_text(text, x, y, size, anchor=None):
+    lines = label_lines(node_parts(text)[1])
+    first_y = y - (len(lines) - 1) * 10 + 1
+    anchor_attribute = f' text-anchor="{anchor}"' if anchor else ""
+    spans = "".join(
+        f'<tspan x="{x:.0f}" y="{first_y + index * 20:.0f}">{html.escape(line)}</tspan>'
+        for index, line in enumerate(lines)
+    )
+    return (
+        f'<text fill="#27344D" font-size="{size}" font-weight="600"'
+        f'{anchor_attribute} dominant-baseline="middle">{spans}</text>'
+    )
+
+
+def rounded_path(points, radius=16):
+    cleaned = []
+    for point in points:
+        if not cleaned or point != cleaned[-1]:
+            cleaned.append(point)
+    if len(cleaned) < 2:
+        raise ValueError("an edge needs two distinct points")
+
+    path = [f"M {cleaned[0][0]:.0f} {cleaned[0][1]:.0f}"]
+    for previous, corner, following in zip(cleaned, cleaned[1:], cleaned[2:]):
+        incoming = (previous[0] - corner[0], previous[1] - corner[1])
+        outgoing = (following[0] - corner[0], following[1] - corner[1])
+        incoming_length = abs(incoming[0]) + abs(incoming[1])
+        outgoing_length = abs(outgoing[0]) + abs(outgoing[1])
+        bend = min(radius, incoming_length / 2, outgoing_length / 2)
+        before = (
+            corner[0] + incoming[0] / incoming_length * bend,
+            corner[1] + incoming[1] / incoming_length * bend,
+        )
+        after = (
+            corner[0] + outgoing[0] / outgoing_length * bend,
+            corner[1] + outgoing[1] / outgoing_length * bend,
+        )
+        path.append(f"L {before[0]:.0f} {before[1]:.0f}")
+        path.append(
+            f"Q {corner[0]:.0f} {corner[1]:.0f} {after[0]:.0f} {after[1]:.0f}"
+        )
+    path.append(f"L {cleaned[-1][0]:.0f} {cleaned[-1][1]:.0f}")
+    return " ".join(path)
+
+
+def swimlanes(nodes, coords, width, height, direction, palette):
+    # ponytail: groups assume contiguous stages; split lanes if overlaps become common.
+    groups = defaultdict(list)
+    for node in nodes:
+        group, _ = node_parts(node)
+        if group:
+            groups[group].append(node)
+
+    lanes = []
+    for index, (group, members) in enumerate(groups.items()):
+        colour = palette[index % len(palette)]
+        if direction == "horizontal":
+            left = min(coords[node][0] - node_width(node) / 2 for node in members) - 24
+            right = max(coords[node][0] + node_width(node) / 2 for node in members) + 24
+            top, bottom = 72, height - 24
+        else:
+            left, right = 24, width - 24
+            top = min(coords[node][1] - node_height(node) / 2 for node in members) - 42
+            bottom = max(coords[node][1] + node_height(node) / 2 for node in members) + 24
+        lanes.append(
+            f'<g><rect x="{left:.0f}" y="{top:.0f}" width="{right - left:.0f}" '
+            f'height="{bottom - top:.0f}" rx="22" fill="#FFFFFF" fill-opacity=".45" '
+            f'stroke="{colour}" stroke-opacity=".28"/>'
+            f'<text x="{left + 16:.0f}" y="{top + 25:.0f}" fill="{colour}" '
+            f'font-size="13" font-weight="700">{html.escape(group)}</text></g>'
+        )
+    return "".join(lanes)
 
 
 def parse(text):
@@ -82,7 +185,10 @@ def positions(nodes, edges, direction="horizontal"):
     for node in nodes:
         columns[depth[node]].append(node)
 
-    has_loop = any(depth[target] <= depth[source] for source, target, _, _ in edges)
+    loop_count = sum(
+        depth[target] <= depth[source] for source, target, _, _ in edges
+    )
+    loop_space = 0 if not loop_count else 92 + 28 * (loop_count - 1)
     result = {}
 
     if direction == "horizontal":
@@ -92,8 +198,8 @@ def positions(nodes, edges, direction="horizontal"):
             column_x[column] = cursor + column_width / 2
             cursor += column_width + 66
         width = max(900, cursor - 66 + 40)
-        height = max(560, max(map(len, columns.values())) * 130 + 180) + 120 * has_loop
-        flow_height = height - 120 * has_loop
+        flow_height = max(560, max(map(len, columns.values())) * 130 + 180)
+        height = flow_height + loop_space
         for column, column_nodes in columns.items():
             gap = flow_height / (len(column_nodes) + 1)
             for row, node in enumerate(column_nodes, 1):
@@ -105,7 +211,7 @@ def positions(nodes, edges, direction="horizontal"):
             for layer, layer_nodes in columns.items()
         }
         flow_width = max(900, max(layer_widths.values()) + 80)
-        width = flow_width + 120 * has_loop
+        width = flow_width + loop_space
         layer_y, cursor = {}, 80
         for layer in sorted(columns):
             layer_height = max(node_height(node) for node in columns[layer])
@@ -124,49 +230,78 @@ def positions(nodes, edges, direction="horizontal"):
 def render(nodes, edges, direction="horizontal"):
     coords, width, height = positions(nodes, edges, direction)
     palette = ("#8774D8", "#3AAFC8", "#E59A55", "#57B58B", "#D96C9E")
+    lanes = swimlanes(nodes, coords, width, height, direction, palette)
 
     paths = []
+    loop_index = 0
+    source_loops = defaultdict(int)
     for source, target, label, dotted in edges:
         x1, y1 = coords[source]
         x2, y2 = coords[target]
         if direction == "horizontal" and x2 > x1:
             start_x, start_y = x1 + node_width(source) / 2, y1
             end_x, end_y = x2 - node_width(target) / 2, y2
-            bend = max(55, abs(end_x - start_x) * 0.45)
-            path = (
-                f"M {start_x:.0f} {start_y:.0f} C {start_x + bend:.0f} {start_y:.0f}, "
-                f"{end_x - bend:.0f} {end_y:.0f}, {end_x:.0f} {end_y:.0f}"
+            middle_x = (start_x + end_x) / 2
+            path = rounded_path(
+                [
+                    (start_x, start_y),
+                    (middle_x, start_y),
+                    (middle_x, end_y),
+                    (end_x, end_y),
+                ]
             )
-            label_x, label_y = (start_x + end_x) / 2, (start_y + end_y) / 2 - 13
+            if start_y == end_y:
+                label_x, label_y = (start_x + end_x) / 2, start_y - 18
+            else:
+                label_x, label_y = middle_x + 24, (start_y + end_y) / 2
         elif direction == "horizontal":
             start_x = x1
             start_y = y1 + node_height(source) / 2
             end_x = x2
             end_y = y2 + node_height(target) / 2
-            loop_y = height - 48
-            path = (
-                f"M {start_x:.0f} {start_y:.0f} C {start_x:.0f} {loop_y:.0f}, "
-                f"{end_x:.0f} {loop_y:.0f}, {end_x:.0f} {end_y:.0f}"
+            loop_y = height - 48 - loop_index * 28
+            loop_index += 1
+            path = rounded_path(
+                [
+                    (start_x, start_y),
+                    (start_x, loop_y),
+                    (end_x, loop_y),
+                    (end_x, end_y),
+                ]
             )
-            label_x, label_y = (start_x + end_x) / 2, loop_y - 9
+            label_x, label_y = (start_x + end_x) / 2, loop_y - 16
         elif y2 > y1:
             start_x, start_y = x1, y1 + node_height(source) / 2
             end_x, end_y = x2, y2 - node_height(target) / 2
-            bend = max(55, abs(end_y - start_y) * 0.45)
-            path = (
-                f"M {start_x:.0f} {start_y:.0f} C {start_x:.0f} {start_y + bend:.0f}, "
-                f"{end_x:.0f} {end_y - bend:.0f}, {end_x:.0f} {end_y:.0f}"
+            middle_y = (start_y + end_y) / 2
+            path = rounded_path(
+                [
+                    (start_x, start_y),
+                    (start_x, middle_y),
+                    (end_x, middle_y),
+                    (end_x, end_y),
+                ]
             )
-            label_x, label_y = (start_x + end_x) / 2 + 32, (start_y + end_y) / 2
+            if start_x == end_x:
+                label_x, label_y = start_x + 30, middle_y
+            else:
+                label_x, label_y = (start_x + end_x) / 2, middle_y - 18
         else:
             start_x, start_y = x1 + node_width(source) / 2, y1
             end_x, end_y = x2 + node_width(target) / 2, y2
-            loop_x = width - 48
-            path = (
-                f"M {start_x:.0f} {start_y:.0f} C {loop_x:.0f} {start_y:.0f}, "
-                f"{loop_x:.0f} {end_y:.0f}, {end_x:.0f} {end_y:.0f}"
+            loop_x = width - 48 - loop_index * 28
+            loop_index += 1
+            path = rounded_path(
+                [
+                    (start_x, start_y),
+                    (loop_x, start_y),
+                    (loop_x, end_y),
+                    (end_x, end_y),
+                ]
             )
-            label_x, label_y = start_x + 30, start_y - 16
+            local_loop = source_loops[source]
+            source_loops[source] += 1
+            label_x, label_y = start_x + 30, start_y - 18 - local_loop * 28
         dash = ' stroke-dasharray="2 9"' if dotted else ""
         paths.append(
             f'<path d="{path}" '
@@ -188,29 +323,23 @@ def render(nodes, edges, direction="horizontal"):
     for index, node in enumerate(nodes):
         x, y = coords[node]
         colour = palette[index % len(palette)]
-        label = html.escape(node)
         card_width = node_width(node)
         card_height = node_height(node)
-        if node.endswith("?"):
+        label = node_parts(node)[1]
+        if label.endswith("?"):
             shape = (
                 f'<path d="M {x:.0f} {y - card_height / 2:.0f} L {x + card_width / 2:.0f} {y:.0f} '
                 f'L {x:.0f} {y + card_height / 2:.0f} L {x - card_width / 2:.0f} {y:.0f} Z" '
                 f'fill="#FFFFFF" stroke="{colour}" stroke-width="1.5"/>'
             )
-            text = (
-                f'<text x="{x:.0f}" y="{y + 1:.0f}" fill="#27344D" font-size="14" '
-                f'font-weight="600" text-anchor="middle" dominant-baseline="middle">{label}</text>'
-            )
-        elif node.casefold() in {"start", "end", "done", "stop"}:
+            text = node_text(node, x, y, 14, "middle")
+        elif label.casefold() in {"start", "end", "done", "stop"}:
             shape = (
                 f'<rect x="{x - card_width / 2:.0f}" y="{y - card_height / 2:.0f}" '
                 f'width="{card_width}" height="{card_height}" rx="{card_height / 2:.0f}" '
                 f'fill="#FFFFFF" stroke="{colour}" stroke-width="1.5"/>'
             )
-            text = (
-                f'<text x="{x:.0f}" y="{y + 1:.0f}" fill="#27344D" font-size="15" '
-                f'font-weight="600" text-anchor="middle" dominant-baseline="middle">{label}</text>'
-            )
+            text = node_text(node, x, y, 15, "middle")
         else:
             shape = (
                 f'<rect x="{x - card_width / 2:.0f}" y="{y - card_height / 2:.0f}" '
@@ -219,8 +348,7 @@ def render(nodes, edges, direction="horizontal"):
             )
             text = (
                 f'<circle cx="{x - card_width / 2 + 26:.0f}" cy="{y:.0f}" r="5" fill="{colour}"/>'
-                f'<text x="{x - card_width / 2 + 43:.0f}" y="{y + 1:.0f}" fill="#27344D" '
-                f'font-size="15" font-weight="600" dominant-baseline="middle">{label}</text>'
+                f'{node_text(node, x - card_width / 2 + 43, y, 15)}'
             )
         cards.append(f'<g filter="url(#shadow)">{shape}{text}</g>')
 
@@ -242,6 +370,7 @@ def render(nodes, edges, direction="horizontal"):
   <rect width="100%" height="100%" rx="24" fill="url(#bg)"/>
   <rect width="100%" height="100%" rx="24" fill="url(#grid)"/>
   <text x="38" y="48" fill="#7A879C" font-family="ui-monospace, monospace" font-size="13" letter-spacing="3">DIAGEN</text>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">{lanes}</g>
   <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
     {''.join(paths)}
     {''.join(cards)}
@@ -258,22 +387,59 @@ def read_source(arguments):
     return path.read_text() if path.is_file() else value
 
 
-def preview(svg, port):
-    page = b"""<!doctype html><meta charset="utf-8"><title>diagen preview</title>
-<style>html,body{min-height:100%;margin:0;background:#EEF2F8}body{display:grid;place-items:start center;padding:2vh 2vw;box-sizing:border-box}img{max-width:96vw;height:auto}</style>
-<img src="/diagram.svg" alt="Generated diagram">"""
-    svg_bytes = svg.encode()
+def watch_file(path, output, direction, current):
+    last_error = None
+
+    def load():
+        # ponytail: re-render on each poll; add mtime caching if large files matter.
+        nonlocal current, last_error
+        try:
+            nodes, edges = parse(path.read_text())
+            updated = render(nodes, edges, direction)
+            changed = updated != current
+            if changed:
+                output.write_text(updated)
+        except (OSError, ValueError) as error:
+            message = str(error)
+            if message != last_error:
+                print(f"Watch error: {message}", file=sys.stderr)
+            last_error = message
+            return current
+        last_error = None
+        if changed:
+            current = updated
+            print(f"Updated {output}")
+        return current
+
+    return load
+
+
+def preview_page(watch):
+    refresh = (
+        "<script>setInterval(()=>document.getElementById('diagram').src='/diagram.svg?'+Date.now(),1000)</script>"
+        if watch
+        else ""
+    )
+    return f"""<!doctype html><meta charset="utf-8"><title>diagen preview</title>
+<style>html,body{{min-height:100%;margin:0;background:#EEF2F8}}body{{display:grid;place-items:start center;padding:2vh 2vw;box-sizing:border-box}}img{{max-width:96vw;height:auto}}</style>
+<img id="diagram" src="/diagram.svg" alt="Generated diagram">{refresh}""".encode()
+
+
+def preview(svg_provider, port, watch=False):
+    page = preview_page(watch)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            path = self.path.split("?", 1)[0]
             body, content_type = (
-                (svg_bytes, "image/svg+xml")
-                if self.path == "/diagram.svg"
+                (svg_provider().encode(), "image/svg+xml")
+                if path == "/diagram.svg"
                 else (page, "text/html; charset=utf-8")
             )
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 
@@ -296,6 +462,9 @@ def main():
     parser.add_argument("input", nargs="+", help="inline DSL, a text file, or - for stdin")
     parser.add_argument("-o", "--output", default="diagram.svg")
     parser.add_argument("--no-preview", action="store_true")
+    parser.add_argument(
+        "--watch", action="store_true", help="reload a file when it changes"
+    )
     parser.add_argument("--port", type=int, default=0, help="preview port (default: automatic)")
     parser.add_argument(
         "--direction",
@@ -305,16 +474,32 @@ def main():
     )
     args = parser.parse_args()
 
+    watch_path = None
+    if args.watch:
+        if args.no_preview:
+            parser.error("--watch requires preview")
+        watch_path = Path(" ".join(args.input))
+        if not watch_path.is_file():
+            parser.error("--watch requires a file input")
+
     try:
         nodes, edges = parse(read_source(args.input))
         svg = render(nodes, edges, args.direction)
-        Path(args.output).write_text(svg)
+        output = Path(args.output)
+        output.write_text(svg)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
     print(f"Wrote {args.output}")
     if not args.no_preview:
-        preview(svg, args.port)
+        provider = (
+            watch_file(watch_path, output, args.direction, svg)
+            if watch_path
+            else lambda: svg
+        )
+        if watch_path:
+            print(f"Watching {watch_path}")
+        preview(provider, args.port, args.watch)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,7 @@
+# Prefix a node with Group:: to place it in a swimlane.
+Client::Start -> Client::Upload file -> Validation::Schema valid?
+Validation::Schema valid? -no-> Validation::Reject file -> Client::End
+Validation::Schema valid? -yes-> Processing::Transform -> Processing::Quality passed?
+Processing::Quality passed? -no-> Processing::Fix data -> Processing::Transform
+Processing::Quality passed? -yes-> Storage::Load warehouse
+Storage::Load warehouse -.-> Delivery::Refresh dashboard -> Delivery::Done
