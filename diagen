@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Turn a tiny arrow DSL into a polished SVG and local preview."""
+
+import argparse
+import html
+import re
+import sys
+import unicodedata
+from collections import defaultdict, deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+ARROW = re.compile(r"\s*-\s*(?:(?:\[([^\]]+)\]|([^-<>]+?))\s*-\s*)?>\s*")
+
+
+def text_width(text):
+    return sum(16 if unicodedata.east_asian_width(char) in "WF" else 8 for char in text)
+
+
+def node_width(text):
+    return max(184, text_width(text) + 80)
+
+
+def parse(text):
+    nodes, edges = [], []
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        arrows = list(ARROW.finditer(line))
+        starts = [0] + [arrow.end() for arrow in arrows]
+        ends = [arrow.start() for arrow in arrows] + [len(line)]
+        chain = [line[start:end].strip() for start, end in zip(starts, ends)]
+        if any(not part for part in chain):
+            raise ValueError(f"line {number}: empty node")
+        for node in chain:
+            if node not in nodes:
+                nodes.append(node)
+        labels = [(arrow.group(1) or arrow.group(2) or "").strip() for arrow in arrows]
+        for source, target, label in zip(chain, chain[1:], labels):
+            edge = (source, target, label)
+            if edge not in edges:
+                edges.append(edge)
+    if not nodes:
+        raise ValueError("input contains no nodes")
+    return nodes, edges
+
+
+def positions(nodes, edges):
+    outgoing, indegree = defaultdict(list), {node: 0 for node in nodes}
+    for source, target, _ in edges:
+        outgoing[source].append(target)
+        indegree[target] += 1
+
+    depth = {}
+    for seed in [node for node in nodes if indegree[node] == 0] + nodes:
+        if seed in depth:
+            continue
+        depth[seed] = 0
+        queue = deque([seed])
+        while queue:
+            source = queue.popleft()
+            for target in outgoing[source]:
+                if target not in depth:
+                    depth[target] = depth[source] + 1
+                    queue.append(target)
+
+    columns = defaultdict(list)
+    for node in nodes:
+        columns[depth[node]].append(node)
+
+    column_x, cursor = {}, 40
+    for column in sorted(columns):
+        column_width = max(node_width(node) for node in columns[column])
+        column_x[column] = cursor + column_width / 2
+        cursor += column_width + 66
+    width = max(900, cursor - 66 + 40)
+    has_loop = any(depth[target] <= depth[source] for source, target, _ in edges)
+    height = max(560, max(map(len, columns.values())) * 130 + 180) + 120 * has_loop
+    flow_height = height - 120 * has_loop
+    result = {}
+    for column, column_nodes in columns.items():
+        gap = flow_height / (len(column_nodes) + 1)
+        for row, node in enumerate(column_nodes, 1):
+            result[node] = (column_x[column], gap * row)
+    return result, width, height
+
+
+def render(nodes, edges):
+    coords, width, height = positions(nodes, edges)
+    node_height = 68
+    palette = ("#8B5CF6", "#06B6D4", "#F97316", "#22C55E", "#EC4899")
+
+    paths = []
+    for source, target, label in edges:
+        x1, y1 = coords[source]
+        x2, y2 = coords[target]
+        if x2 > x1:
+            start_x, start_y = x1 + node_width(source) / 2, y1
+            end_x, end_y = x2 - node_width(target) / 2, y2
+            bend = max(55, abs(end_x - start_x) * 0.45)
+            path = (
+                f"M {start_x:.0f} {start_y:.0f} C {start_x + bend:.0f} {start_y:.0f}, "
+                f"{end_x - bend:.0f} {end_y:.0f}, {end_x:.0f} {end_y:.0f}"
+            )
+            label_x, label_y = (start_x + end_x) / 2, (start_y + end_y) / 2 - 13
+        else:
+            start_x = x1
+            start_y = y1 + (52 if source.endswith("?") else node_height / 2)
+            end_x = x2
+            end_y = y2 + (52 if target.endswith("?") else node_height / 2)
+            loop_y = height - 48
+            path = (
+                f"M {start_x:.0f} {start_y:.0f} C {start_x:.0f} {loop_y:.0f}, "
+                f"{end_x:.0f} {loop_y:.0f}, {end_x:.0f} {end_y:.0f}"
+            )
+            label_x, label_y = (start_x + end_x) / 2, loop_y - 9
+        paths.append(
+            f'<path d="{path}" '
+            'fill="none" stroke="#94A3B8" stroke-width="2.5" '
+            'stroke-linecap="round" marker-end="url(#arrow)"/>'
+        )
+        if label:
+            safe_label = html.escape(label)
+            label_width = max(38, text_width(label) + 18)
+            paths.append(
+                f'<rect x="{label_x - label_width / 2:.0f}" y="{label_y - 13:.0f}" '
+                f'width="{label_width}" height="25" rx="12" fill="#1E293B" stroke="#475569"/>'
+                f'<text x="{label_x:.0f}" y="{label_y:.0f}" fill="#CBD5E1" font-size="12" '
+                f'text-anchor="middle" dominant-baseline="middle">{safe_label}</text>'
+            )
+
+    cards = []
+    for index, node in enumerate(nodes):
+        x, y = coords[node]
+        colour = palette[index % len(palette)]
+        label = html.escape(node)
+        card_width = node_width(node)
+        if node.endswith("?"):
+            shape = (
+                f'<path d="M {x:.0f} {y - 52:.0f} L {x + card_width / 2:.0f} {y:.0f} '
+                f'L {x:.0f} {y + 52:.0f} L {x - card_width / 2:.0f} {y:.0f} Z" '
+                f'fill="#111827" stroke="{colour}" stroke-width="1.5"/>'
+            )
+            text = (
+                f'<text x="{x:.0f}" y="{y + 1:.0f}" fill="#F8FAFC" font-size="14" '
+                f'font-weight="600" text-anchor="middle" dominant-baseline="middle">{label}</text>'
+            )
+        elif node.casefold() in {"start", "end", "done", "stop"}:
+            shape = (
+                f'<rect x="{x - card_width / 2:.0f}" y="{y - node_height / 2:.0f}" '
+                f'width="{card_width}" height="{node_height}" rx="34" '
+                f'fill="#111827" stroke="{colour}" stroke-width="1.5"/>'
+            )
+            text = (
+                f'<text x="{x:.0f}" y="{y + 1:.0f}" fill="#F8FAFC" font-size="15" '
+                f'font-weight="600" text-anchor="middle" dominant-baseline="middle">{label}</text>'
+            )
+        else:
+            shape = (
+                f'<rect x="{x - card_width / 2:.0f}" y="{y - node_height / 2:.0f}" '
+                f'width="{card_width}" height="{node_height}" rx="18" '
+                f'fill="#111827" stroke="{colour}" stroke-width="1.5"/>'
+            )
+            text = (
+                f'<circle cx="{x - card_width / 2 + 26:.0f}" cy="{y:.0f}" r="5" fill="{colour}"/>'
+                f'<text x="{x - card_width / 2 + 43:.0f}" y="{y + 1:.0f}" fill="#F8FAFC" '
+                f'font-size="15" font-weight="600" dominant-baseline="middle">{label}</text>'
+            )
+        cards.append(f'<g filter="url(#shadow)">{shape}{text}</g>')
+
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0F172A"/><stop offset="1" stop-color="#020617"/>
+    </linearGradient>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#334155" opacity=".45"/>
+    </pattern>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity=".35"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#94A3B8"/>
+    </marker>
+  </defs>
+  <rect width="100%" height="100%" rx="24" fill="url(#bg)"/>
+  <rect width="100%" height="100%" rx="24" fill="url(#grid)"/>
+  <text x="38" y="48" fill="#64748B" font-family="ui-monospace, monospace" font-size="13" letter-spacing="3">DIAGEN</text>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    {''.join(paths)}
+    {''.join(cards)}
+  </g>
+</svg>
+"""
+
+
+def read_source(arguments):
+    value = " ".join(arguments)
+    if value == "-":
+        return sys.stdin.read()
+    path = Path(value)
+    return path.read_text() if path.is_file() else value
+
+
+def preview(svg, port):
+    page = b"""<!doctype html><meta charset="utf-8"><title>diagen preview</title>
+<style>html,body{height:100%;margin:0;background:#020617}body{display:grid;place-items:center}img{max-width:96vw;max-height:96vh}</style>
+<img src="/diagram.svg" alt="Generated diagram">"""
+    svg_bytes = svg.encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body, content_type = (
+                (svg_bytes, "image/svg+xml")
+                if self.path == "/diagram.svg"
+                else (page, "text/html; charset=utf-8")
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"Preview: http://127.0.0.1:{server.server_port}")
+    print("Press Ctrl+C to stop.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Generate a diagram from: A -> B -> C")
+    parser.add_argument("input", nargs="+", help="inline DSL, a text file, or - for stdin")
+    parser.add_argument("-o", "--output", default="diagram.svg")
+    parser.add_argument("--no-preview", action="store_true")
+    parser.add_argument("--port", type=int, default=0, help="preview port (default: automatic)")
+    args = parser.parse_args()
+
+    try:
+        svg = render(*parse(read_source(args.input)))
+        Path(args.output).write_text(svg)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
+    print(f"Wrote {args.output}")
+    if not args.no_preview:
+        preview(svg, args.port)
+
+
+if __name__ == "__main__":
+    main()
