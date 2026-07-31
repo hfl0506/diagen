@@ -64,6 +64,11 @@ Valid? -[not yet]-> Fix -> Valid?"""
         self.assertIn(">retry</text>", svg)
         self.assertIn(">cancel</text>", svg)
 
+    def test_self_loop_routes_around_its_node(self):
+        graph = DIAGEN["parse"]("A -> A")
+        for direction in ("horizontal", "vertical"):
+            self.assertGreaterEqual(DIAGEN["render"](*graph, direction).count(" Q "), 3)
+
     def test_nodes_expand_to_fit_ascii_and_cjk_labels(self):
         width = DIAGEN["node_width"]
         self.assertGreater(width("Ask for another card"), width("Short"))
@@ -78,6 +83,14 @@ Valid? -[not yet]-> Fix -> Valid?"""
         self.assertLessEqual(DIAGEN["node_width"](label), 280)
         svg = DIAGEN["render"](*DIAGEN["parse"](f"Start -> {label}"))
         self.assertGreater(svg.count("<tspan"), 2)
+
+    def test_wrapped_nodes_do_not_overlap_in_horizontal_branches(self):
+        long = "This branch has enough words to wrap onto several separate lines"
+        nodes, edges = DIAGEN["parse"](f"Start -> Choice?\nChoice? -> {long}\nChoice? -> Short")
+        coords, _, _ = DIAGEN["positions"](nodes, edges)
+        distance = abs(coords[long][1] - coords["Short"][1])
+        minimum = (DIAGEN["node_height"](long) + DIAGEN["node_height"]("Short")) / 2
+        self.assertGreaterEqual(distance, minimum + 62)
 
     def test_group_prefix_creates_swimlanes_without_changing_node_labels(self):
         nodes, edges = DIAGEN["parse"](
@@ -124,6 +137,24 @@ Valid? -[not yet]-> Fix -> Valid?"""
         page = DIAGEN["preview_page"](True)
         self.assertIn(b"setInterval", page)
         self.assertIn(b"body{display:grid", page)
+
+    def test_cli_refuses_to_overwrite_its_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "flow.txt")
+            source.write_text("Start -> Safe")
+            result = subprocess.run(
+                [
+                    Path(__file__).with_name("diagen"),
+                    source,
+                    "--no-preview",
+                    "-o",
+                    source,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(source.read_text(), "Start -> Safe")
 
 
 if __name__ == "__main__":

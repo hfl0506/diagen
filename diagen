@@ -20,18 +20,18 @@ def text_width(text):
     return sum(16 if unicodedata.east_asian_width(char) in "WF" else 8 for char in text)
 
 
-def label_lines(text, limit=200):
+def label_lines(text):
     lines, line = [], ""
     for word in text.split():
         candidate = f"{line} {word}".strip()
-        if text_width(candidate) <= limit:
+        if text_width(candidate) <= 200:
             line = candidate
             continue
         if line:
             lines.append(line)
             line = ""
         for char in word:
-            if line and text_width(line + char) > limit:
+            if line and text_width(line + char) > 200:
                 lines.append(line)
                 line = char
             else:
@@ -71,7 +71,7 @@ def node_text(text, x, y, size, anchor=None):
     )
 
 
-def rounded_path(points, radius=16):
+def rounded_path(points):
     cleaned = []
     for point in points:
         if not cleaned or point != cleaned[-1]:
@@ -85,7 +85,7 @@ def rounded_path(points, radius=16):
         outgoing = (following[0] - corner[0], following[1] - corner[1])
         incoming_length = abs(incoming[0]) + abs(incoming[1])
         outgoing_length = abs(outgoing[0]) + abs(outgoing[1])
-        bend = min(radius, incoming_length / 2, outgoing_length / 2)
+        bend = min(16, incoming_length / 2, outgoing_length / 2)
         before = (
             corner[0] + incoming[0] / incoming_length * bend,
             corner[1] + incoming[1] / incoming_length * bend,
@@ -146,12 +146,9 @@ def parse(text):
         for node in chain:
             if node not in nodes:
                 nodes.append(node)
-        labels = [(arrow.group(2) or arrow.group(3) or "").strip() for arrow in arrows]
-        dotted = [bool(arrow.group(1)) for arrow in arrows]
-        for source, target, label, is_dotted in zip(
-            chain, chain[1:], labels, dotted
-        ):
-            edge = (source, target, label, is_dotted)
+        for source, target, arrow in zip(chain, chain[1:], arrows):
+            label = (arrow.group(2) or arrow.group(3) or "").strip()
+            edge = (source, target, label, bool(arrow.group(1)))
             if edge not in edges:
                 edges.append(edge)
     if not nodes:
@@ -198,12 +195,19 @@ def positions(nodes, edges, direction="horizontal"):
             column_x[column] = cursor + column_width / 2
             cursor += column_width + 66
         width = max(900, cursor - 66 + 40)
-        flow_height = max(560, max(map(len, columns.values())) * 130 + 180)
+        column_heights = {
+            column: sum(node_height(node) for node in column_nodes)
+            + 62 * (len(column_nodes) - 1)
+            for column, column_nodes in columns.items()
+        }
+        flow_height = max(560, max(column_heights.values()) + 160)
         height = flow_height + loop_space
         for column, column_nodes in columns.items():
-            gap = flow_height / (len(column_nodes) + 1)
-            for row, node in enumerate(column_nodes, 1):
-                result[node] = (column_x[column], gap * row)
+            y = (flow_height - column_heights[column]) / 2
+            for node in column_nodes:
+                y += node_height(node) / 2
+                result[node] = (column_x[column], y)
+                y += node_height(node) / 2 + 62
     else:
         layer_widths = {
             layer: sum(node_width(node) for node in layer_nodes)
@@ -255,20 +259,29 @@ def render(nodes, edges, direction="horizontal"):
             else:
                 label_x, label_y = middle_x + 24, (start_y + end_y) / 2
         elif direction == "horizontal":
-            start_x = x1
-            start_y = y1 + node_height(source) / 2
-            end_x = x2
-            end_y = y2 + node_height(target) / 2
             loop_y = height - 48 - loop_index * 28
             loop_index += 1
-            path = rounded_path(
-                [
+            if source == target:
+                start_x, start_y = x1 + node_width(source) / 2, y1
+                end_x, end_y = x1, y1 + node_height(source) / 2
+                side_x = start_x + 34
+                points = [
+                    (start_x, start_y),
+                    (side_x, start_y),
+                    (side_x, loop_y),
+                    (end_x, loop_y),
+                    (end_x, end_y),
+                ]
+            else:
+                start_x, start_y = x1, y1 + node_height(source) / 2
+                end_x, end_y = x2, y2 + node_height(target) / 2
+                points = [
                     (start_x, start_y),
                     (start_x, loop_y),
                     (end_x, loop_y),
                     (end_x, end_y),
                 ]
-            )
+            path = rounded_path(points)
             label_x, label_y = (start_x + end_x) / 2, loop_y - 16
         elif y2 > y1:
             start_x, start_y = x1, y1 + node_height(source) / 2
@@ -287,18 +300,29 @@ def render(nodes, edges, direction="horizontal"):
             else:
                 label_x, label_y = (start_x + end_x) / 2, middle_y - 18
         else:
-            start_x, start_y = x1 + node_width(source) / 2, y1
-            end_x, end_y = x2 + node_width(target) / 2, y2
             loop_x = width - 48 - loop_index * 28
             loop_index += 1
-            path = rounded_path(
-                [
+            if source == target:
+                start_x, start_y = x1, y1 + node_height(source) / 2
+                end_x, end_y = x1 + node_width(source) / 2, y1
+                side_y = start_y + 40
+                points = [
+                    (start_x, start_y),
+                    (start_x, side_y),
+                    (loop_x, side_y),
+                    (loop_x, end_y),
+                    (end_x, end_y),
+                ]
+            else:
+                start_x, start_y = x1 + node_width(source) / 2, y1
+                end_x, end_y = x2 + node_width(target) / 2, y2
+                points = [
                     (start_x, start_y),
                     (loop_x, start_y),
                     (loop_x, end_y),
                     (end_x, end_y),
                 ]
-            )
+            path = rounded_path(points)
             local_loop = source_loops[source]
             source_loops[source] += 1
             label_x, label_y = start_x + 30, start_y - 18 - local_loop * 28
@@ -333,21 +357,17 @@ def render(nodes, edges, direction="horizontal"):
                 f'fill="#FFFFFF" stroke="{colour}" stroke-width="1.5"/>'
             )
             text = node_text(node, x, y, 14, "middle")
-        elif label.casefold() in {"start", "end", "done", "stop"}:
-            shape = (
-                f'<rect x="{x - card_width / 2:.0f}" y="{y - card_height / 2:.0f}" '
-                f'width="{card_width}" height="{card_height}" rx="{card_height / 2:.0f}" '
-                f'fill="#FFFFFF" stroke="{colour}" stroke-width="1.5"/>'
-            )
-            text = node_text(node, x, y, 15, "middle")
         else:
+            terminal = label.casefold() in {"start", "end", "done", "stop"}
             shape = (
                 f'<rect x="{x - card_width / 2:.0f}" y="{y - card_height / 2:.0f}" '
-                f'width="{card_width}" height="{card_height}" rx="18" '
+                f'width="{card_width}" height="{card_height}" '
+                f'rx="{card_height / 2 if terminal else 18:.0f}" '
                 f'fill="#FFFFFF" stroke="{colour}" stroke-width="1.5"/>'
             )
-            text = (
-                f'<circle cx="{x - card_width / 2 + 26:.0f}" cy="{y:.0f}" r="5" fill="{colour}"/>'
+            text = node_text(node, x, y, 15, "middle") if terminal else (
+                f'<circle cx="{x - card_width / 2 + 26:.0f}" cy="{y:.0f}" '
+                f'r="5" fill="{colour}"/>'
                 f'{node_text(node, x - card_width / 2 + 43, y, 15)}'
             )
         cards.append(f'<g filter="url(#shadow)">{shape}{text}</g>')
@@ -377,14 +397,6 @@ def render(nodes, edges, direction="horizontal"):
   </g>
 </svg>
 """
-
-
-def read_source(arguments):
-    value = " ".join(arguments)
-    if value == "-":
-        return sys.stdin.read()
-    path = Path(value)
-    return path.read_text() if path.is_file() else value
 
 
 def watch_file(path, output, direction, current):
@@ -425,7 +437,7 @@ def preview_page(watch):
 <img id="diagram" src="/diagram.svg" alt="Generated diagram">{refresh}""".encode()
 
 
-def preview(svg_provider, port, watch=False):
+def preview(svg_provider, port, watch):
     page = preview_page(watch)
 
     class Handler(BaseHTTPRequestHandler):
@@ -474,18 +486,28 @@ def main():
     )
     args = parser.parse_args()
 
-    watch_path = None
+    input_value = " ".join(args.input)
+    input_path = Path(input_value)
+    input_path = input_path if input_path.is_file() else None
+    output = Path(args.output)
+    if input_path and input_path.resolve() == output.resolve():
+        parser.error("output must differ from input")
+
     if args.watch:
         if args.no_preview:
             parser.error("--watch requires preview")
-        watch_path = Path(" ".join(args.input))
-        if not watch_path.is_file():
+        if not input_path:
             parser.error("--watch requires a file input")
 
     try:
-        nodes, edges = parse(read_source(args.input))
+        if input_value == "-":
+            source = sys.stdin.read()
+        elif input_path:
+            source = input_path.read_text()
+        else:
+            source = input_value
+        nodes, edges = parse(source)
         svg = render(nodes, edges, args.direction)
-        output = Path(args.output)
         output.write_text(svg)
     except (OSError, ValueError) as error:
         parser.error(str(error))
@@ -493,12 +515,12 @@ def main():
     print(f"Wrote {args.output}")
     if not args.no_preview:
         provider = (
-            watch_file(watch_path, output, args.direction, svg)
-            if watch_path
+            watch_file(input_path, output, args.direction, svg)
+            if args.watch
             else lambda: svg
         )
-        if watch_path:
-            print(f"Watching {watch_path}")
+        if args.watch:
+            print(f"Watching {input_path}")
         preview(provider, args.port, args.watch)
 
 
