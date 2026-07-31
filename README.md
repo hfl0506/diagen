@@ -147,6 +147,7 @@ Blank lines and lines beginning with `#` are ignored.
 ```text
 -o, --output FILE   SVG output path (default: diagram.svg)
 --no-preview        Generate without serving a preview
+--no-watermark      Remove the DIAGEN watermark
 --watch             Reload a file when it changes
 --port PORT         Preview port (default: automatic)
 --direction MODE    horizontal or vertical (default: horizontal)

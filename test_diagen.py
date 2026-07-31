@@ -23,6 +23,7 @@ class DiagenTest(unittest.TestCase):
         svg = DIAGEN["render"](nodes, edges)
         self.assertIn("<svg", svg)
         self.assertIn(">Queue</tspan>", svg)
+        self.assertIn(">DIAGEN</text>", svg)
 
     def test_escapes_labels(self):
         svg = DIAGEN["render"](*DIAGEN["parse"]("A & B -> C"))
@@ -121,6 +122,24 @@ Valid? -[not yet]-> Fix -> Valid?"""
         subprocess.run(
             ["sh", "-n", Path(__file__).with_name("install.sh")], check=True
         )
+
+    def test_cli_can_remove_watermark(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory, "flow.svg")
+            subprocess.run(
+                [
+                    Path(__file__).with_name("diagen"),
+                    "Start -> Done",
+                    "--no-preview",
+                    "--no-watermark",
+                    "-o",
+                    output,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotIn(">DIAGEN</text>", output.read_text())
 
     def test_watch_file_regenerates_changed_input(self):
         with tempfile.TemporaryDirectory() as directory:

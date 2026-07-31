@@ -231,7 +231,7 @@ def positions(nodes, edges, direction="horizontal"):
     return result, width, height
 
 
-def render(nodes, edges, direction="horizontal"):
+def render(nodes, edges, direction="horizontal", watermark=True):
     coords, width, height = positions(nodes, edges, direction)
     palette = ("#8774D8", "#3AAFC8", "#E59A55", "#57B58B", "#D96C9E")
     lanes = swimlanes(nodes, coords, width, height, direction, palette)
@@ -372,6 +372,12 @@ def render(nodes, edges, direction="horizontal"):
             )
         cards.append(f'<g filter="url(#shadow)">{shape}{text}</g>')
 
+    watermark_text = (
+        '  <text x="38" y="48" fill="#7A879C" font-family="ui-monospace, monospace" '
+        'font-size="13" letter-spacing="3">DIAGEN</text>\n'
+        if watermark
+        else ""
+    )
     return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
@@ -389,7 +395,7 @@ def render(nodes, edges, direction="horizontal"):
   </defs>
   <rect width="100%" height="100%" rx="24" fill="url(#bg)"/>
   <rect width="100%" height="100%" rx="24" fill="url(#grid)"/>
-  <text x="38" y="48" fill="#7A879C" font-family="ui-monospace, monospace" font-size="13" letter-spacing="3">DIAGEN</text>
+{watermark_text}\
   <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">{lanes}</g>
   <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
     {''.join(paths)}
@@ -399,7 +405,7 @@ def render(nodes, edges, direction="horizontal"):
 """
 
 
-def watch_file(path, output, direction, current):
+def watch_file(path, output, direction, current, watermark=True):
     last_error = None
 
     def load():
@@ -407,7 +413,7 @@ def watch_file(path, output, direction, current):
         nonlocal current, last_error
         try:
             nodes, edges = parse(path.read_text())
-            updated = render(nodes, edges, direction)
+            updated = render(nodes, edges, direction, watermark)
             changed = updated != current
             if changed:
                 output.write_text(updated)
@@ -475,6 +481,9 @@ def main():
     parser.add_argument("-o", "--output", default="diagram.svg")
     parser.add_argument("--no-preview", action="store_true")
     parser.add_argument(
+        "--no-watermark", action="store_true", help="remove the DIAGEN watermark"
+    )
+    parser.add_argument(
         "--watch", action="store_true", help="reload a file when it changes"
     )
     parser.add_argument("--port", type=int, default=0, help="preview port (default: automatic)")
@@ -507,7 +516,7 @@ def main():
         else:
             source = input_value
         nodes, edges = parse(source)
-        svg = render(nodes, edges, args.direction)
+        svg = render(nodes, edges, args.direction, not args.no_watermark)
         output.write_text(svg)
     except (OSError, ValueError) as error:
         parser.error(str(error))
@@ -515,7 +524,13 @@ def main():
     print(f"Wrote {args.output}")
     if not args.no_preview:
         provider = (
-            watch_file(input_path, output, args.direction, svg)
+            watch_file(
+                input_path,
+                output,
+                args.direction,
+                svg,
+                not args.no_watermark,
+            )
             if args.watch
             else lambda: svg
         )
