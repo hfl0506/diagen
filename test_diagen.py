@@ -1,4 +1,5 @@
 import runpy
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -64,6 +65,11 @@ Valid? -[not yet]-> Fix -> Valid?"""
         for path in Path(__file__).parent.joinpath("examples").glob("*.txt"):
             nodes, edges = DIAGEN["parse"](path.read_text())
             self.assertIn("<svg", DIAGEN["render"](nodes, edges))
+
+    def test_installer_shell_syntax(self):
+        subprocess.run(
+            ["sh", "-n", Path(__file__).with_name("install.sh")], check=True
+        )
 
 
 if __name__ == "__main__":
